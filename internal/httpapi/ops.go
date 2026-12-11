@@ -122,6 +122,10 @@ func (s *Server) bankBalance(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]string{"code": "invalid_credentials", "message": err.Error()}})
 		return
 	}
+	if errors.Is(err, postgres.ErrLocked) {
+		writeJSON(w, http.StatusLocked, map[string]any{"error": map[string]string{"code": "account_locked", "message": err.Error()}})
+		return
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -135,6 +139,7 @@ type threeDSData struct {
 	Return    string
 	Status    string
 	Reason    string
+	Error     string
 }
 
 func (s *Server) threeDSPage(w http.ResponseWriter, r *http.Request) {
@@ -165,12 +170,24 @@ func (s *Server) threeDSSubmit(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	ret := r.PostForm.Get("return")
+	if !returnPattern.MatchString(ret) {
+		ret = ""
+	}
+	if errors.Is(err, payment.ErrInvalidOTP) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_ = threeDSTemplate.Execute(w, threeDSData{
+			PaymentID: p.ID, Amount: rupees(p.AmountMinor), Return: ret, Status: string(p.Status),
+			Error: "Incorrect OTP. " + strconv.Itoa(payment.MaxOTPAttempts-p.OTPAttempts) + " attempt(s) left.",
+		})
+		return
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	ret := r.PostForm.Get("return")
-	if returnPattern.MatchString(ret) {
+	if ret != "" {
 		http.Redirect(w, r, ret, http.StatusSeeOther)
 		return
 	}
@@ -199,6 +216,7 @@ const threeDSHTML = `<!doctype html>
   <h1>{{.Amount}}</h1>
   {{if eq .Status "requires_action"}}
   <div class="muted">Enter the OTP sent to your phone. Test OTP: <b>123456</b></div>
+  {{if .Error}}<p class="bad">{{.Error}}</p>{{end}}
   <form method="post">
     <label for="otp">One-time password</label>
     <input id="otp" name="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required autofocus>

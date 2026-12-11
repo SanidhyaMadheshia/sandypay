@@ -123,7 +123,7 @@ func TestPaymentFlowAgainstPostgres(t *testing.T) {
 	assertRefundState(t, ctx, pool, p.ID, 49_900, "refunded")
 	assertLedger(t, ctx, pool, p.ID)
 	var refundEvents int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE aggregate_id=$1 AND event_type='refund.processed'`, p.ID).Scan(&refundEvents); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE aggregate_id=$1 AND event_type='refund.created'`, p.ID).Scan(&refundEvents); err != nil {
 		t.Fatal(err)
 	}
 	if refundEvents != 2 {
@@ -258,7 +258,7 @@ func TestPaymentFlowAgainstPostgres(t *testing.T) {
 	// Late success is refunded in full automatically, so the customer is never charged for a lost order.
 	assertRefundState(t, ctx, pool, latePayment.ID, 900, "refunded")
 	var lateRefundEvents int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE aggregate_id=$1 AND event_type='refund.processed'`, latePayment.ID).Scan(&lateRefundEvents); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE aggregate_id=$1 AND event_type='refund.created'`, latePayment.ID).Scan(&lateRefundEvents); err != nil {
 		t.Fatal(err)
 	}
 	if lateRefundEvents != 1 {

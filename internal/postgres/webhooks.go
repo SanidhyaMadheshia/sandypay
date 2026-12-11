@@ -132,3 +132,23 @@ func (s *Store) MarkRetry(ctx context.Context, id string, attempts int, next tim
 		WHERE id=$1 AND status='pending'`, id, attempts, lastErr, next, failed)
 	return err
 }
+
+// RetryDelivery requeues a delivery for its merchant with a fresh attempt budget.
+func (s *Store) RetryDelivery(ctx context.Context, merchantID, deliveryID string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE webhook_deliveries SET status='pending', attempts=0, next_attempt_at=now(), last_error=''
+		WHERE id=$1 AND merchant_id=$2`, deliveryID, merchantID)
+	return tag.RowsAffected() == 1, err
+}
+
+// DisableEndpoint stops future deliveries; pending ones to it are no longer picked up.
+func (s *Store) DisableEndpoint(ctx context.Context, merchantID, endpointID string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE webhook_endpoints SET active=false WHERE id=$1 AND merchant_id=$2`, endpointID, merchantID)
+	return tag.RowsAffected() == 1, err
+}
+
+// RotateSecret replaces an endpoint's signing secret; the old one stops working immediately.
+func (s *Store) RotateSecret(ctx context.Context, merchantID, endpointID, secret string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE webhook_endpoints SET secret=$3 WHERE id=$1 AND merchant_id=$2 AND active`, endpointID, merchantID, secret)
+	return tag.RowsAffected() == 1, err
+}

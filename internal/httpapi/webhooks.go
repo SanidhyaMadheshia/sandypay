@@ -53,3 +53,37 @@ func (s *Server) listWebhookDeliveries(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deliveries": deliveries})
 }
+
+func (s *Server) retryWebhookDelivery(w http.ResponseWriter, r *http.Request) {
+	s.webhookAction(w, r, func(merchantID, id string) (bool, error) {
+		return s.db.RetryDelivery(r.Context(), merchantID, id)
+	}, map[string]any{"status": "pending"})
+}
+
+func (s *Server) disableWebhookEndpoint(w http.ResponseWriter, r *http.Request) {
+	s.webhookAction(w, r, func(merchantID, id string) (bool, error) {
+		return s.db.DisableEndpoint(r.Context(), merchantID, id)
+	}, map[string]any{"active": false})
+}
+
+func (s *Server) rotateWebhookSecret(w http.ResponseWriter, r *http.Request) {
+	secret := id.New("whsec_")
+	s.webhookAction(w, r, func(merchantID, endpointID string) (bool, error) {
+		return s.db.RotateSecret(r.Context(), merchantID, endpointID, secret)
+	}, map[string]any{"secret": secret})
+}
+
+// webhookAction runs a merchant-scoped update and maps "no row" to 404 so IDs of other merchants leak nothing.
+func (s *Server) webhookAction(w http.ResponseWriter, r *http.Request, act func(merchantID, id string) (bool, error), body map[string]any) {
+	ok, err := act(r.Context().Value(merchantKey).(string), r.PathValue("id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !ok {
+		s.fail(w, r, payment.ErrNotFound)
+		return
+	}
+	body["id"] = r.PathValue("id")
+	writeJSON(w, http.StatusOK, body)
+}

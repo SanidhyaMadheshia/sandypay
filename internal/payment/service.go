@@ -75,7 +75,42 @@ func (s *Service) SubmitOTP(ctx context.Context, paymentID, otp string) (Payment
 	if err != nil {
 		return Payment{}, err
 	}
+	if result.Status == PaymentFailed && result.Reason == "invalid_otp" {
+		attempts, err := s.store.RecordOTPFailure(ctx, p.ID)
+		if err != nil {
+			return Payment{}, err
+		}
+		if attempts < MaxOTPAttempts {
+			p.OTPAttempts = attempts
+			return p, ErrInvalidOTP // payment stays requires_action; the page asks again
+		}
+		result.Reason = "otp_attempts_exceeded"
+	}
 	return s.store.FinalizePayment(ctx, p.MerchantID, p.ID, result)
+}
+
+// ProcessRefunds sends pending refunds to the bank and records each outcome.
+func (s *Service) ProcessRefunds(ctx context.Context) (int, error) {
+	refunds, err := s.store.PendingRefunds(ctx, 100)
+	if err != nil {
+		return 0, err
+	}
+	done := 0
+	var firstErr error
+	for _, r := range refunds {
+		failure, err := s.bank.ProcessRefund(ctx, r)
+		if err == nil {
+			err = s.store.CompleteRefund(ctx, r.ID, failure)
+		}
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue // stays pending; retried next tick
+		}
+		done++
+	}
+	return done, firstErr
 }
 
 func (s *Service) GetPayment(ctx context.Context, merchantID, paymentID string) (Payment, error) {

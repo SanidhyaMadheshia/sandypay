@@ -46,7 +46,7 @@ func (b Bank) Authorize(ctx context.Context, req payment.AuthorizationRequest) (
 		return b.authorizeUPI(ctx, req)
 	case "card":
 		switch req.Instrument {
-		case "tok_success":
+		case "tok_success", "tok_refund_fail":
 			return approved(), nil
 		case "tok_failure":
 			return declined("insufficient_funds"), nil
@@ -114,7 +114,7 @@ func (b Bank) Resolve(ctx context.Context, p payment.Payment) (payment.Authoriza
 		instrument = p.Instrument
 	}
 	switch instrument {
-	case "success@sandypay", "pending@sandypay", "pending-success@sandypay", "tok_success", "testbank_success":
+	case "success@sandypay", "pending@sandypay", "pending-success@sandypay", "tok_success", "tok_refund_fail", "testbank_success":
 		return approved(), nil
 	case "failure@sandypay", "invalid@sandypay", "pending-failure@sandypay", "tok_failure", "testbank_failure":
 		return declined("insufficient_funds"), nil
@@ -162,4 +162,16 @@ func ref() string {
 		panic(err)
 	}
 	return "bank_" + hex.EncodeToString(b)
+}
+
+// ProcessRefund credits the customer. tok_refund_fail simulates a closed card so merchants
+// can test refund.failed.
+func (Bank) ProcessRefund(ctx context.Context, r payment.Refund) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if r.Instrument == "tok_refund_fail" {
+		return "card_closed", nil
+	}
+	return "", nil
 }

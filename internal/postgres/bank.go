@@ -13,6 +13,7 @@ import (
 var (
 	ErrAccountExists = errors.New("bank account already exists")
 	ErrBadPIN        = errors.New("invalid vpa or pin")
+	ErrLocked        = errors.New("too many wrong PINs; account locked for 15 minutes")
 )
 
 type BankAccount struct {
@@ -49,17 +50,17 @@ func (s *Store) CreateBankAccount(ctx context.Context, vpa, holder, pin string, 
 // BankAccount returns the balance and recent activity only to someone who knows the PIN.
 func (s *Store) BankAccount(ctx context.Context, vpa, pin string) (BankAccount, error) {
 	var a BankAccount
-	var hash string
-	err := s.pool.QueryRow(ctx, `SELECT vpa, holder_name, balance_minor, created_at, pin_hash FROM bank_accounts WHERE vpa=$1`, vpa).
-		Scan(&a.VPA, &a.HolderName, &a.BalanceMinor, &a.CreatedAt, &hash)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return BankAccount{}, ErrBadPIN // same error as a wrong PIN: don't reveal which VPAs exist
-	}
-	if err != nil {
+	switch reason, err := s.checkPIN(ctx, vpa, pin); {
+	case err != nil:
 		return BankAccount{}, err
+	case reason == "account_locked":
+		return BankAccount{}, ErrLocked
+	case reason != "":
+		return BankAccount{}, ErrBadPIN // same error for unknown VPA and wrong PIN: don't reveal which VPAs exist
 	}
-	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(pin)) != nil {
-		return BankAccount{}, ErrBadPIN
+	if err := s.pool.QueryRow(ctx, `SELECT vpa, holder_name, balance_minor, created_at FROM bank_accounts WHERE vpa=$1`, vpa).
+		Scan(&a.VPA, &a.HolderName, &a.BalanceMinor, &a.CreatedAt); err != nil {
+		return BankAccount{}, err
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT reference, kind, amount_minor, created_at FROM bank_transactions
@@ -78,22 +79,46 @@ func (s *Store) BankAccount(ctx context.Context, vpa, pin string) (BankAccount, 
 	return a, rows.Err()
 }
 
-// Debit implements fakebank.Accounts. It is idempotent per reference (the payment ID).
-func (s *Store) Debit(ctx context.Context, vpa, pin string, amountMinor int64, reference string) (string, error) {
+// Wrong-PIN policy, like a real bank: 5 wrong PINs lock the account for 15 minutes.
+const (
+	maxPINAttempts = 5
+	pinLockout     = 15 * time.Minute
+)
+
+// checkPIN returns "" on success, or "unknown_vpa", "invalid_pin" or "account_locked".
+func (s *Store) checkPIN(ctx context.Context, vpa, pin string) (string, error) {
 	var hash string
-	err := s.pool.QueryRow(ctx, `SELECT pin_hash FROM bank_accounts WHERE vpa=$1`, vpa).Scan(&hash)
+	var lockedUntil *time.Time
+	err := s.pool.QueryRow(ctx, `SELECT pin_hash, locked_until FROM bank_accounts WHERE vpa=$1`, vpa).Scan(&hash, &lockedUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "unknown_vpa", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	// bcrypt runs before taking the row lock so a slow hash never blocks other debits.
+	if lockedUntil != nil && time.Now().Before(*lockedUntil) {
+		return "account_locked", nil // checked before bcrypt so a locked account can't be brute-forced
+	}
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(pin)) != nil {
-		return "invalid_pin", nil
+		_, err := s.pool.Exec(ctx, `
+			UPDATE bank_accounts SET
+			  failed_pin_attempts = CASE WHEN failed_pin_attempts+1 >= $2 THEN 0 ELSE failed_pin_attempts+1 END,
+			  locked_until        = CASE WHEN failed_pin_attempts+1 >= $2 THEN now() + make_interval(mins => $3) ELSE locked_until END
+			WHERE vpa=$1`, vpa, maxPINAttempts, int(pinLockout/time.Minute))
+		return "invalid_pin", err
+	}
+	_, err = s.pool.Exec(ctx, `UPDATE bank_accounts SET failed_pin_attempts=0, locked_until=NULL WHERE vpa=$1 AND failed_pin_attempts>0`, vpa)
+	return "", err
+}
+
+// Debit implements fakebank.Accounts. It is idempotent per reference (the payment ID).
+func (s *Store) Debit(ctx context.Context, vpa, pin string, amountMinor int64, reference string) (string, error) {
+	// bcrypt runs before taking the row lock so a slow hash never blocks other debits.
+	if reason, err := s.checkPIN(ctx, vpa, pin); err != nil || reason != "" {
+		return reason, err
 	}
 	reason := ""
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var balance int64
 		if err := tx.QueryRow(ctx, `SELECT balance_minor FROM bank_accounts WHERE vpa=$1 FOR UPDATE`, vpa).Scan(&balance); err != nil {
 			return err

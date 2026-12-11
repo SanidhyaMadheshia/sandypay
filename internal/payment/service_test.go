@@ -69,6 +69,7 @@ type fakeStore struct {
 	created       bool
 	beginCalls    int
 	finalizeCalls int
+	otpFailures   int
 }
 
 func (f *fakeStore) CreateOrder(context.Context, string, string, OrderRequest, time.Time) (Order, error) {
@@ -98,6 +99,29 @@ func (f *fakeStore) PaymentsNeedingResolution(context.Context, int) ([]Payment, 
 	return nil, nil
 }
 func (f *fakeStore) ReschedulePending(context.Context, string, time.Time) error { return nil }
+func (f *fakeStore) RecordOTPFailure(context.Context, string) (int, error) {
+	f.otpFailures++
+	return f.otpFailures, nil
+}
+func (f *fakeStore) PendingRefunds(context.Context, int) ([]Refund, error) { return nil, nil }
+func (f *fakeStore) CompleteRefund(context.Context, string, string) error  { return nil }
+
+func TestOTPRetryLimit(t *testing.T) {
+	store := &fakeStore{payment: Payment{ID: "pay_1", MerchantID: "m_1", Status: PaymentRequiresAction}}
+	svc := NewService(store, bankFunc(nil))
+	for i := 1; i < MaxOTPAttempts; i++ {
+		if _, err := svc.SubmitOTP(context.Background(), "pay_1", "000000"); !errors.Is(err, ErrInvalidOTP) {
+			t.Fatalf("wrong OTP %d: err=%v", i, err)
+		}
+	}
+	if store.finalizeCalls != 0 {
+		t.Fatalf("payment finalized before attempts ran out")
+	}
+	p, err := svc.SubmitOTP(context.Background(), "pay_1", "000000")
+	if err != nil || p.Status != PaymentFailed || p.FailureReason != "otp_attempts_exceeded" {
+		t.Fatalf("last attempt: status=%s reason=%s err=%v", p.Status, p.FailureReason, err)
+	}
+}
 
 type bankFunc func(context.Context, AuthorizationRequest) (AuthorizationResult, error)
 
@@ -175,3 +199,5 @@ func TestPayRetryDoesNotCallBankAgain(t *testing.T) {
 		t.Fatalf("retry caused side effects: payment=%s bank=%d finalize=%d", p.ID, bankCalls, store.finalizeCalls)
 	}
 }
+
+func (f bankFunc) ProcessRefund(context.Context, Refund) (string, error) { return "", nil }

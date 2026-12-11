@@ -55,14 +55,24 @@ check "OTP redirect stays on our checkout" "$(curl -sS -o /dev/null -w '%{redire
 check "correct OTP completes the payment" "$(curl -sS "$B/v1/checkout/$S")" '"payment_status":"succeeded"'
 S=$(session "$(order badotp 4000)")
 NA=$(cpay "$S" '{"attempt_id":"a1","method":"card","instrument":"tok_3ds"}' | field next_action_url)
+check "wrong OTP shows attempts left" "$(curl -sS -X POST "$B$NA" -d otp=000000)" "2 attempt(s) left"
 curl -sS -o /dev/null -X POST "$B$NA" -d otp=000000
-check "wrong OTP fails the payment" "$(curl -sS "$B/v1/checkout/$S")" '"failure_reason":"invalid_otp"'
+check "second wrong OTP keeps the payment open" "$(curl -sS "$B/v1/checkout/$S")" '"payment_status":"requires_action"'
+curl -sS -o /dev/null -X POST "$B$NA" -d otp=000000
+check "attempts exhausted fails the payment" "$(curl -sS "$B/v1/checkout/$S")" '"failure_reason":"otp_attempts_exceeded"'
 
-echo "6. Refunds"
+echo "6. Refunds (async)"
 B1=$(balance)
-check "partial refund is processed" "$(api "/v1/payments/$ACCT_PAY/refunds" -H "Idempotency-Key: smoke-r-$R" -d '{"amount_minor":10000,"reason":"smoke"}')" '"status":"processed"'
-check "refund credited the bank account" "$(( $(balance) - B1 ))" "10000"
+RF=$(api "/v1/payments/$ACCT_PAY/refunds" -H "Idempotency-Key: smoke-r-$R" -d '{"amount_minor":10000,"reason":"smoke"}')
+check "refund starts pending" "$RF" '"status":"pending"'
+for _ in $(seq 1 10); do sleep 1; [[ "$(( $(balance) - B1 ))" == "10000" ]] && break; done
+check "worker processed it and credited the bank account" "$(( $(balance) - B1 ))" "10000"
 check "over-refund is refused" "$(api "/v1/payments/$ACCT_PAY/refunds" -H "Idempotency-Key: smoke-r2-$R" -d '{"amount_minor":999999}')" "refund_exceeds_payment"
+S=$(session "$(order rfail 3000)")
+FP=$(cpay "$S" '{"attempt_id":"a1","method":"card","instrument":"tok_refund_fail"}' | field id)
+api "/v1/payments/$FP/refunds" -H "Idempotency-Key: smoke-rf-$R" -d '{"amount_minor":3000}' >/dev/null
+for _ in $(seq 1 10); do sleep 1; P=$(api "/v1/payments/$FP"); [[ "$P" == *'"refund_status":"none"'* ]] && break; done
+check "bank-rejected refund is reversed (refundable again)" "$P" '"amount_refunded":0'
 
 echo "7. Settlement and reconciliation"
 DATABASE_URL="${DATABASE_URL:-postgres://sandypay:sandypay_local_only@127.0.0.1:55432/sandypay?sslmode=disable}" go run ./cmd/sandypay settle >/dev/null 2>&1
@@ -79,6 +89,9 @@ if [[ "$D" == *'"deliveries":null'* ]]; then
 else
   check "deliveries are being delivered" "$D" '"status":"delivered"'
   check "no permanently failed deliveries" "$(echo "$D" | grep -c '"status":"failed"' || true)" "0"
+  DID=$(echo "$D" | sed -n 's/.*"id":"\(wd_[a-f0-9]*\)".*/\1/p' | head -1)
+  check "a delivery can be replayed" "$(api "/v1/webhook_deliveries/$DID/retry" -X POST)" '"status":"pending"'
+  check "another merchant's delivery ID is 404" "$(api /v1/webhook_deliveries/wd_doesnotexist/retry -X POST)" "not_found"
 fi
 
 echo "9. Pages"

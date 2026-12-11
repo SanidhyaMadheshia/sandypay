@@ -71,7 +71,7 @@ type Refund struct {
 	ID          string `json:"id"`
 	PaymentID   string `json:"payment_id"`
 	AmountMinor int64  `json:"amount_minor"`
-	Status      string `json:"status"`
+	Status      string `json:"status"` // pending -> processed | failed; watch refund.* webhooks
 }
 
 // CreateOrder is safe to retry with the same idempotencyKey.

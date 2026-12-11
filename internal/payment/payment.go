@@ -35,6 +35,7 @@ var (
 	ErrUnauthenticated      = errors.New("invalid api key")
 	ErrPaymentNotRefundable = errors.New("payment is not refundable")
 	ErrRefundExceedsPayment = errors.New("refund exceeds captured amount")
+	ErrInvalidOTP           = errors.New("incorrect OTP")
 )
 
 var paymentTransitions = map[PaymentStatus]map[PaymentStatus]bool{
@@ -82,6 +83,7 @@ type Payment struct {
 	FailureReason  string        `json:"failure_reason,omitempty"`
 	AmountRefunded int64         `json:"amount_refunded"`
 	RefundStatus   string        `json:"refund_status"`
+	OTPAttempts    int           `json:"-"`
 	IdempotencyKey string        `json:"-"`
 	CreatedAt      time.Time     `json:"created_at"`
 	UpdatedAt      time.Time     `json:"updated_at"`
@@ -123,10 +125,15 @@ type Refund struct {
 	MerchantID     string    `json:"merchant_id"`
 	AmountMinor    int64     `json:"amount_minor"`
 	Reason         string    `json:"reason,omitempty"`
-	Status         string    `json:"status"`
+	Status         string    `json:"status"` // pending | processed | failed
+	FailureReason  string    `json:"failure_reason,omitempty"`
+	Instrument     string    `json:"-"` // VPA or token the money returns to; set for bank processing
 	IdempotencyKey string    `json:"-"`
 	CreatedAt      time.Time `json:"created_at"`
 }
+
+// MaxOTPAttempts is how many wrong OTPs a 3DS page allows before failing the payment.
+const MaxOTPAttempts = 3
 
 // Store owns SQL transaction boundaries. Implementations must make BeginPayment idempotent.
 type Store interface {
@@ -139,6 +146,11 @@ type Store interface {
 	Refund(ctx context.Context, merchantID, paymentID, idempotencyKey string, amountMinor int64, reason string) (Refund, error)
 	PaymentsNeedingResolution(ctx context.Context, limit int) ([]Payment, error)
 	ReschedulePending(ctx context.Context, paymentID string, next time.Time) error
+	// RecordOTPFailure atomically counts a wrong OTP and returns the new total.
+	RecordOTPFailure(ctx context.Context, paymentID string) (int, error)
+	PendingRefunds(ctx context.Context, limit int) ([]Refund, error)
+	// CompleteRefund settles a pending refund; failureReason "" means the bank accepted it.
+	CompleteRefund(ctx context.Context, refundID, failureReason string) error
 }
 
 // Bank is the extension point. A timeout is an unknown outcome, not a decline.
@@ -146,6 +158,8 @@ type Bank interface {
 	Authorize(ctx context.Context, req AuthorizationRequest) (AuthorizationResult, error)
 	Resolve(ctx context.Context, p Payment) (AuthorizationResult, error)
 	VerifyOTP(ctx context.Context, p Payment, otp string) (AuthorizationResult, error)
+	// ProcessRefund returns a failure reason, or "" when the bank credits the customer.
+	ProcessRefund(ctx context.Context, r Refund) (string, error)
 }
 
 func ValidateIdempotencyKey(key string) error {

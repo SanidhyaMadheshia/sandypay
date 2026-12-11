@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -85,6 +86,12 @@ func TestBankThreeDSAndSettlement(t *testing.T) {
 	if _, err := svc.Refund(ctx, "m_p3", p2ID(t, ctx, store, o1.ID), "r1", 1_500, "partial"); err != nil {
 		t.Fatal(err)
 	}
+	if balance() != 6_000 {
+		t.Fatalf("pending refund credited early: bal=%d want 6000", balance())
+	}
+	if n, err := svc.ProcessRefunds(ctx); err != nil || n != 1 {
+		t.Fatalf("process refunds: n=%d err=%v", n, err)
+	}
 	if balance() != 7_500 {
 		t.Fatalf("refund credit: bal=%d want 7500", balance())
 	}
@@ -102,8 +109,14 @@ func TestBankThreeDSAndSettlement(t *testing.T) {
 	assertLedger(t, ctx, pool, p.ID)
 	o4 := order("o4", 2_000)
 	p, _ = svc.Pay(ctx, "m_p3", o4.ID, "p5", payment.PaymentRequest{Method: "card", Instrument: "tok_3ds"})
+	for i := 1; i < payment.MaxOTPAttempts; i++ {
+		got, err := svc.SubmitOTP(ctx, p.ID, "999999")
+		if !errors.Is(err, payment.ErrInvalidOTP) || got.Status != payment.PaymentRequiresAction {
+			t.Fatalf("wrong OTP %d: status=%s err=%v", i, got.Status, err)
+		}
+	}
 	p, _ = svc.SubmitOTP(ctx, p.ID, "999999")
-	if p.Status != payment.PaymentFailed || p.FailureReason != "invalid_otp" {
+	if p.Status != payment.PaymentFailed || p.FailureReason != "otp_attempts_exceeded" {
 		t.Fatalf("bad otp: %s/%s", p.Status, p.FailureReason)
 	}
 

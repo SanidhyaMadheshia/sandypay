@@ -51,6 +51,13 @@ Webhook events now include `payment.requires_action`, `refund.processed` and `se
 - **Order expiry:** the `reconcile` process also expires unpaid orders past `expires_at` (15 minutes) and emits `order.expired`. Use it to release a held seat.
 - **Late-success auto-refund:** if the bank confirms a payment after its order expired, SandyPay captures it (`payment.succeeded`) and immediately refunds it in full (`refund.processed`, reason `order_expired`) in the same transaction. The customer is never charged for an order the merchant gave up.
 
+## Phase 4 (built)
+
+- **Asynchronous refunds:** `POST /v1/payments/{id}/refunds` returns `status: pending` and emits `refund.created`. The merchant's balance is debited at once. The `reconcile` worker then asks the bank, which leads to either `processed` (customer credited, `refund.processed`) or `failed` (`refund.failed`). A failed refund writes a reversal that negates its ledger entries, so the amount becomes refundable again. Test with card token `tok_refund_fail`, which pays fine but whose refunds are rejected with `card_closed`.
+- **3DS OTP retries:** a wrong OTP shows "N attempt(s) left". After 3 wrong OTPs the payment fails with `otp_attempts_exceeded`.
+- **UPI PIN lockout:** 5 wrong PINs lock a bank account for 15 minutes. While locked, payments fail with `account_locked` and balance checks return HTTP 423.
+- **Webhook management:** `POST /v1/webhook_deliveries/{id}/retry` replays a delivery with a fresh attempt budget. `DELETE /v1/webhook_endpoints/{id}` disables an endpoint. `POST /v1/webhook_endpoints/{id}/rotate_secret` returns a new secret, and the old one stops working at once. All three return 404 for another merchant's IDs.
+
 ## SandyPay wallet app (`mobile/`)
 
 Expo + Expo Router + NativeWind, with shadcn-style components in `mobile/components/ui` (React Native Reusables pattern, copied locally). Screens: home, QR scan, confirm payment with live pending polling, and `sandypay://` deep links.
