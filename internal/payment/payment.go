@@ -36,6 +36,9 @@ var (
 	ErrPaymentNotRefundable = errors.New("payment is not refundable")
 	ErrRefundExceedsPayment = errors.New("refund exceeds captured amount")
 	ErrInvalidOTP           = errors.New("incorrect OTP")
+	ErrNotCollectRequest    = errors.New("not an open collect request for this VPA")
+	ErrWrongPIN             = errors.New("incorrect UPI PIN")
+	ErrAccountLocked        = errors.New("too many wrong PINs; account locked for 15 minutes")
 )
 
 var paymentTransitions = map[PaymentStatus]map[PaymentStatus]bool{
@@ -78,6 +81,7 @@ type Payment struct {
 	Method         string        `json:"method"`
 	VPA            string        `json:"vpa,omitempty"`
 	Instrument     string        `json:"instrument,omitempty"`
+	Flow           string        `json:"flow"` // intent | collect
 	Status         PaymentStatus `json:"status"`
 	BankReference  string        `json:"bank_reference,omitempty"`
 	FailureReason  string        `json:"failure_reason,omitempty"`
@@ -100,6 +104,7 @@ type PaymentRequest struct {
 	VPA        string `json:"vpa,omitempty"`
 	PIN        string `json:"pin,omitempty"`
 	Instrument string `json:"instrument,omitempty"`
+	Flow       string `json:"flow,omitempty"` // "" or "intent" (pay now) | "collect" (approve in app)
 }
 
 type AuthorizationRequest struct {
@@ -108,6 +113,7 @@ type AuthorizationRequest struct {
 	VPA         string
 	PIN         string
 	Instrument  string
+	Flow        string
 	AmountMinor int64
 	Currency    string
 }
@@ -160,6 +166,8 @@ type Bank interface {
 	VerifyOTP(ctx context.Context, p Payment, otp string) (AuthorizationResult, error)
 	// ProcessRefund returns a failure reason, or "" when the bank credits the customer.
 	ProcessRefund(ctx context.Context, r Refund) (string, error)
+	// RespondCollect is the customer's answer to a collect request, authenticated by UPI PIN.
+	RespondCollect(ctx context.Context, p Payment, pin string, approve bool) (AuthorizationResult, error)
 }
 
 func ValidateIdempotencyKey(key string) error {
@@ -203,6 +211,15 @@ func ValidatePayment(req PaymentRequest) error {
 		}
 	default:
 		fields["method"] = "must be upi, card, or netbanking"
+	}
+	switch req.Flow {
+	case "", "intent":
+	case "collect":
+		if req.Method != "upi" {
+			fields["flow"] = "collect is only for upi"
+		}
+	default:
+		fields["flow"] = "must be intent or collect"
 	}
 	if len(fields) > 0 {
 		return &ValidationError{Fields: fields}

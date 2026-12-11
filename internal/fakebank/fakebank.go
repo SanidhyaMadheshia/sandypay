@@ -29,7 +29,13 @@ type Accounts interface {
 	// Debit returns a decline reason ("" on success).
 	Debit(ctx context.Context, vpa, pin string, amountMinor int64, reference string) (string, error)
 	Debited(ctx context.Context, reference string) (bool, error)
+	// CheckPIN returns "" on success, or "unknown_vpa", "invalid_pin" or "account_locked".
+	CheckPIN(ctx context.Context, vpa, pin string) (string, error)
+	Exists(ctx context.Context, vpa string) (bool, error)
 }
+
+// CollectWindow is how long a collect request waits for the customer before it expires.
+const CollectWindow = 5 * time.Minute
 
 type Bank struct {
 	accounts Accounts // nil means magic test instruments only
@@ -76,6 +82,20 @@ func (b Bank) Authorize(ctx context.Context, req payment.AuthorizationRequest) (
 }
 
 func (b Bank) authorizeUPI(ctx context.Context, req payment.AuthorizationRequest) (payment.AuthorizationResult, error) {
+	if req.Flow == "collect" {
+		// The bank pushes the request to the customer's app; nothing is debited until they approve.
+		if b.accounts == nil || IsTestVPA(req.VPA) {
+			return payment.AuthorizationResult{Status: payment.PaymentFailed, Reason: "collect_needs_bank_account"}, nil
+		}
+		exists, err := b.accounts.Exists(ctx, req.VPA)
+		if err != nil {
+			return payment.AuthorizationResult{}, err
+		}
+		if !exists {
+			return payment.AuthorizationResult{Status: payment.PaymentFailed, Reason: "unknown_vpa"}, nil
+		}
+		return pending("awaiting_customer", CollectWindow), nil
+	}
 	switch req.VPA {
 	case "success@sandypay":
 		return approved(), nil
@@ -108,6 +128,17 @@ func (b Bank) Resolve(ctx context.Context, p payment.Payment) (payment.Authoriza
 	}
 	if p.Status == payment.PaymentRequiresAction {
 		return payment.AuthorizationResult{Status: payment.PaymentFailed, Reason: "authentication_timeout"}, nil
+	}
+	if p.Flow == "collect" && b.accounts != nil {
+		// The customer may have approved just as the window closed; trust the debit record.
+		debited, err := b.accounts.Debited(ctx, p.ID)
+		if err != nil {
+			return payment.AuthorizationResult{}, err
+		}
+		if debited {
+			return approved(), nil
+		}
+		return payment.AuthorizationResult{Status: payment.PaymentFailed, Reason: "collect_expired"}, nil
 	}
 	instrument := p.VPA
 	if p.Method == "card" || p.Method == "netbanking" {
@@ -174,4 +205,29 @@ func (Bank) ProcessRefund(ctx context.Context, r payment.Refund) (string, error)
 		return "card_closed", nil
 	}
 	return "", nil
+}
+
+// RespondCollect authenticates the customer by PIN, then debits on approve.
+// A wrong PIN or a locked account keeps the request pending so the customer can retry later.
+func (b Bank) RespondCollect(ctx context.Context, p payment.Payment, pin string, approve bool) (payment.AuthorizationResult, error) {
+	if b.accounts == nil {
+		return payment.AuthorizationResult{}, ErrUnavailable
+	}
+	if !approve {
+		reason, err := b.accounts.CheckPIN(ctx, p.VPA, pin)
+		if err != nil || reason != "" {
+			return payment.AuthorizationResult{Status: payment.PaymentPending, Reason: reason}, err
+		}
+		return declined("customer_declined"), nil
+	}
+	reason, err := b.accounts.Debit(ctx, p.VPA, pin, p.AmountMinor, p.ID)
+	switch {
+	case err != nil:
+		return payment.AuthorizationResult{}, err
+	case reason == "invalid_pin" || reason == "account_locked":
+		return payment.AuthorizationResult{Status: payment.PaymentPending, Reason: reason}, nil
+	case reason != "":
+		return declined(reason), nil
+	}
+	return approved(), nil
 }

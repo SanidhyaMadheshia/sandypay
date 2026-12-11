@@ -201,3 +201,7 @@ func TestPayRetryDoesNotCallBankAgain(t *testing.T) {
 }
 
 func (f bankFunc) ProcessRefund(context.Context, Refund) (string, error) { return "", nil }
+
+func (f bankFunc) RespondCollect(context.Context, Payment, string, bool) (AuthorizationResult, error) {
+	return AuthorizationResult{Status: PaymentSucceeded}, nil
+}

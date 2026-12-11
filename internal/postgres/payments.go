@@ -13,6 +13,9 @@ import (
 )
 
 func (s *Store) BeginPayment(ctx context.Context, merchantID, orderID, idempotencyKey string, req payment.PaymentRequest, now time.Time) (payment.Payment, bool, error) {
+	if req.Flow == "" {
+		req.Flow = "intent"
+	}
 	var p payment.Payment
 	created := false
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -31,7 +34,7 @@ func (s *Store) BeginPayment(ctx context.Context, merchantID, orderID, idempoten
 		existing, err := scanPayment(tx.QueryRow(ctx, `
 			SELECT `+paymentColumns+` FROM payments WHERE order_id=$1 AND idempotency_key=$2`, orderID, idempotencyKey))
 		if err == nil {
-			if existing.Method != req.Method || existing.VPA != req.VPA || existing.Instrument != req.Instrument {
+			if existing.Method != req.Method || existing.VPA != req.VPA || existing.Instrument != req.Instrument || existing.Flow != req.Flow {
 				return payment.ErrIdempotencyConflict
 			}
 			p = existing
@@ -67,14 +70,14 @@ func (s *Store) BeginPayment(ctx context.Context, merchantID, orderID, idempoten
 		p = payment.Payment{
 			ID: id.New("pay_"), OrderID: orderID, MerchantID: merchantID,
 			AmountMinor: o.AmountMinor, Currency: o.Currency, Method: req.Method, VPA: req.VPA,
-			Instrument: req.Instrument, Status: payment.PaymentProcessing, IdempotencyKey: idempotencyKey,
+			Instrument: req.Instrument, Flow: req.Flow, Status: payment.PaymentProcessing, IdempotencyKey: idempotencyKey,
 			CreatedAt: now, UpdatedAt: now,
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO payments (id, order_id, merchant_id, amount_minor, currency, method, vpa, instrument,
+			INSERT INTO payments (id, order_id, merchant_id, amount_minor, currency, method, vpa, instrument, flow,
 			                      status, idempotency_key, created_at, updated_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'processing',$9,$10,$10)`,
-			p.ID, p.OrderID, p.MerchantID, p.AmountMinor, p.Currency, p.Method, p.VPA, p.Instrument,
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'processing',$10,$11,$11)`,
+			p.ID, p.OrderID, p.MerchantID, p.AmountMinor, p.Currency, p.Method, p.VPA, p.Instrument, p.Flow,
 			p.IdempotencyKey, now); err != nil {
 			return err
 		}

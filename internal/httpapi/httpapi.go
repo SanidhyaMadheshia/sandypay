@@ -55,6 +55,8 @@ func New(service *payment.Service, checkoutService *checkout.Service, db *postgr
 	// Fake bank surfaces: customer-facing, not merchant-authenticated.
 	mux.HandleFunc("POST /v1/bank/accounts", s.createBankAccount)
 	mux.HandleFunc("POST /v1/bank/accounts/balance", s.bankBalance)
+	mux.HandleFunc("POST /v1/bank/collect_requests", s.listCollectRequests)
+	mux.HandleFunc("POST /v1/bank/collect_requests/{paymentID}/respond", s.respondCollect)
 	mux.HandleFunc("GET /bank/3ds/{paymentID}", s.threeDSPage)
 	mux.HandleFunc("POST /bank/3ds/{paymentID}", s.threeDSSubmit)
 	return s.requestID(s.recover(mux))

@@ -2,6 +2,7 @@ package payment
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 )
@@ -31,6 +32,9 @@ func (s *Service) CreateOrder(ctx context.Context, merchantID, idempotencyKey st
 func (s *Service) Pay(ctx context.Context, merchantID, orderID, idempotencyKey string, req PaymentRequest) (Payment, error) {
 	req.Method = strings.ToLower(strings.TrimSpace(req.Method))
 	req.VPA = strings.ToLower(strings.TrimSpace(req.VPA))
+	if req.Flow == "" {
+		req.Flow = "intent"
+	}
 	if err := ValidateIdempotencyKey(idempotencyKey); err != nil {
 		return Payment{}, &ValidationError{Fields: map[string]string{"Idempotency-Key": err.Error()}}
 	}
@@ -47,7 +51,7 @@ func (s *Service) Pay(ctx context.Context, merchantID, orderID, idempotencyKey s
 	}
 
 	result, bankErr := s.bank.Authorize(ctx, AuthorizationRequest{
-		PaymentID: p.ID, Method: p.Method, VPA: p.VPA, PIN: req.PIN, Instrument: p.Instrument,
+		PaymentID: p.ID, Method: p.Method, VPA: p.VPA, PIN: req.PIN, Instrument: p.Instrument, Flow: p.Flow,
 		AmountMinor: p.AmountMinor, Currency: p.Currency,
 	})
 	if bankErr != nil {
@@ -187,4 +191,31 @@ func (s *Service) ResolvePending(ctx context.Context) (int, error) {
 		resolved++
 	}
 	return resolved, firstErr
+}
+
+// RespondCollect lets the customer approve or decline a collect request from their app.
+func (s *Service) RespondCollect(ctx context.Context, paymentID, vpa, pin string, approve bool) (Payment, error) {
+	p, err := s.store.GetPaymentByID(ctx, paymentID)
+	if err != nil {
+		return Payment{}, err
+	}
+	if p.Flow != "collect" || p.Status != PaymentPending || p.VPA != strings.ToLower(strings.TrimSpace(vpa)) {
+		return Payment{}, ErrNotCollectRequest // same error for every mismatch: don't reveal other VPAs' requests
+	}
+	result, err := s.bank.RespondCollect(ctx, p, pin, approve)
+	if err != nil {
+		return Payment{}, err
+	}
+	switch {
+	case result.Status == PaymentPending && result.Reason == "account_locked":
+		return p, ErrAccountLocked // request stays open
+	case result.Status == PaymentPending:
+		return p, ErrWrongPIN // request stays open so the customer can retry
+	}
+	final, err := s.store.FinalizePayment(ctx, p.MerchantID, p.ID, result)
+	if errors.Is(err, ErrInvalidTransition) {
+		// The reconciler finalized it first (it saw the same debit); report the stored outcome.
+		return s.store.GetPaymentByID(ctx, p.ID)
+	}
+	return final, err
 }

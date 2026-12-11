@@ -74,14 +74,24 @@ api "/v1/payments/$FP/refunds" -H "Idempotency-Key: smoke-rf-$R" -d '{"amount_mi
 for _ in $(seq 1 10); do sleep 1; P=$(api "/v1/payments/$FP"); [[ "$P" == *'"refund_status":"none"'* ]] && break; done
 check "bank-rejected refund is reversed (refundable again)" "$P" '"amount_refunded":0'
 
-echo "7. Settlement and reconciliation"
+echo "7. UPI collect"
+CO=$(order collect 1200)
+check "collect request is pending for the customer" "$(api "/v1/orders/$CO/payments" -H "Idempotency-Key: smoke-c-$R" -d '{"method":"upi","flow":"collect","vpa":"sandy@sandypay"}')" '"failure_reason":"awaiting_customer"'
+CP=$(api "/v1/payments?limit=5" | grep -o "\"id\":\"pay_[a-f0-9]*\",\"order_id\":\"$CO\"" | field id)
+INBOX=$(curl -sS "$B/v1/bank/collect_requests" -H 'Content-Type: application/json' -d '{"vpa":"sandy@sandypay","pin":"1234"}')
+check "request appears in the customer's inbox" "$INBOX" "$CP"
+B2=$(balance)
+check "customer approves with PIN" "$(curl -sS "$B/v1/bank/collect_requests/$CP/respond" -H 'Content-Type: application/json' -d '{"vpa":"sandy@sandypay","pin":"1234","approve":true}')" '"status":"succeeded"'
+check "approval debited exactly the amount" "$((B2 - $(balance)))" "1200"
+
+echo "8. Settlement and reconciliation"
 DATABASE_URL="${DATABASE_URL:-postgres://sandypay:sandypay_local_only@127.0.0.1:55432/sandypay?sslmode=disable}" go run ./cmd/sandypay settle >/dev/null 2>&1
 REP=$(api /v1/reports/summary)
 check "unsettled balance is zero after settle" "$REP" '"unsettled_minor":0'
 check "report reconciles" "$REP" '"reconciled":true'
 check "ledger sums to zero" "$REP" '"ledger_balanced":true'
 
-echo "8. Webhooks"
+echo "9. Webhooks"
 sleep 4
 D=$(api "/v1/webhook_deliveries?limit=100")
 if [[ "$D" == *'"deliveries":null'* ]]; then
@@ -94,7 +104,7 @@ else
   check "another merchant's delivery ID is 404" "$(api /v1/webhook_deliveries/wd_doesnotexist/retry -X POST)" "not_found"
 fi
 
-echo "9. Pages"
+echo "10. Pages"
 check "dashboard serves" "$(curl -sS -o /dev/null -w '%{http_code}' "$B/dashboard")" "200"
 check "checkout QR is a PNG" "$(curl -sS -o /dev/null -w '%{content_type}' "$B/checkout/$S/qr.png")" "image/png"
 

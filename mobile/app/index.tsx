@@ -8,26 +8,12 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Text } from '@/components/ui/text';
-import { formatAmount, getBalance, parseSessionId } from '@/lib/checkout';
+import { AccountPanel } from '@/components/account-panel';
+import { parseSessionId } from '@/lib/checkout';
 
 export default function HomeScreen() {
   const [link, setLink] = useState('');
   const [error, setError] = useState('');
-  const [vpa, setVpa] = useState('sandy@sandypay');
-  const [pin, setPin] = useState('');
-  const [balance, setBalance] = useState<number | null>(null);
-  const [balanceError, setBalanceError] = useState('');
-
-  async function checkBalance() {
-    setBalanceError('');
-    try {
-      setBalance(await getBalance(vpa.trim().toLowerCase(), pin));
-    } catch (e) {
-      setBalance(null);
-      setBalanceError(e instanceof Error ? e.message : 'Could not load balance');
-    }
-  }
-
   function openCheckout() {
     const session = parseSessionId(link);
     if (!session) {
@@ -46,6 +32,8 @@ export default function HomeScreen() {
           <Text className="text-zinc-500 dark:text-zinc-400">Your sandbox wallet</Text>
         </View>
 
+        <AccountPanel />
+
         <Card>
           <CardHeader>
             <CardTitle>Pay a merchant</CardTitle>
@@ -63,20 +51,6 @@ export default function HomeScreen() {
             />
             <Button variant="outline" onPress={openCheckout}>Continue with link</Button>
             {error ? <Text className="text-sm text-red-600">{error}</Text> : null}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>My bank account</CardTitle>
-            <CardDescription>Seeded demo: sandy@sandypay, PIN 1234</CardDescription>
-          </CardHeader>
-          <CardContent className="gap-3">
-            <Input value={vpa} onChangeText={setVpa} autoCapitalize="none" autoCorrect={false} accessibilityLabel="UPI VPA" />
-            <Input value={pin} onChangeText={setPin} secureTextEntry keyboardType="number-pad" placeholder="UPI PIN" accessibilityLabel="UPI PIN" />
-            <Button variant="secondary" onPress={checkBalance}>Check balance</Button>
-            {balance !== null ? <Text className="text-2xl font-semibold">{formatAmount(balance)}</Text> : null}
-            {balanceError ? <Text className="text-sm text-red-600">{balanceError}</Text> : null}
           </CardContent>
         </Card>
 

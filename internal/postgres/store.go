@@ -103,12 +103,12 @@ func (s *Store) ListPayments(ctx context.Context, merchantID string, limit int) 
 	return payments, rows.Err()
 }
 
-const paymentColumns = `id, order_id, merchant_id, amount_minor, currency, method, vpa, instrument, status,
+const paymentColumns = `id, order_id, merchant_id, amount_minor, currency, method, vpa, instrument, flow, status,
 	COALESCE(bank_reference,''), failure_reason, amount_refunded, refund_status, idempotency_key, created_at, updated_at`
 
 func scanPayment(row scanner) (payment.Payment, error) {
 	var p payment.Payment
-	err := row.Scan(&p.ID, &p.OrderID, &p.MerchantID, &p.AmountMinor, &p.Currency, &p.Method, &p.VPA, &p.Instrument,
+	err := row.Scan(&p.ID, &p.OrderID, &p.MerchantID, &p.AmountMinor, &p.Currency, &p.Method, &p.VPA, &p.Instrument, &p.Flow,
 		&p.Status, &p.BankReference, &p.FailureReason, &p.AmountRefunded, &p.RefundStatus,
 		&p.IdempotencyKey, &p.CreatedAt, &p.UpdatedAt)
 	return p, err

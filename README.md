@@ -58,6 +58,11 @@ Webhook events now include `payment.requires_action`, `refund.processed` and `se
 - **UPI PIN lockout:** 5 wrong PINs lock a bank account for 15 minutes. While locked, payments fail with `account_locked` and balance checks return HTTP 423.
 - **Webhook management:** `POST /v1/webhook_deliveries/{id}/retry` replays a delivery with a fresh attempt budget. `DELETE /v1/webhook_endpoints/{id}` disables an endpoint. `POST /v1/webhook_endpoints/{id}/rotate_secret` returns a new secret, and the old one stops working at once. All three return 404 for another merchant's IDs.
 
+## Phase 5 (built)
+
+- **UPI collect:** the merchant sends `POST /v1/orders/{id}/payments {"method":"upi","flow":"collect","vpa":"sandy@sandypay"}` and gets `202 pending / awaiting_customer`. Nothing is debited yet. The customer sees the request in the wallet (`POST /v1/bank/collect_requests {vpa, pin}`) and approves or declines it with their PIN (`POST /v1/bank/collect_requests/{payment_id}/respond {vpa, pin, approve}`). A wrong PIN keeps the request open. Unanswered requests expire after 5 minutes (`collect_expired`). Collect needs a real sandbox bank account, not a test VPA.
+- **Wallet app:** sign in with VPA + PIN to see the balance, a payment-request inbox with Approve/Decline, and recent activity. It checks for new requests every 4 seconds and shows an in-app banner when one arrives. True push notifications need `expo-notifications` and a development build (Expo Go on Android can't receive pushes).
+
 ## SandyPay wallet app (`mobile/`)
 
 Expo + Expo Router + NativeWind, with shadcn-style components in `mobile/components/ui` (React Native Reusables pattern, copied locally). Screens: home, QR scan, confirm payment with live pending polling, and `sandypay://` deep links.

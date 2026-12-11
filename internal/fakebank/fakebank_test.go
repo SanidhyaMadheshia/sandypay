@@ -169,3 +169,52 @@ func Test3DS(t *testing.T) {
 		t.Fatalf("abandoned 3DS: %+v", r)
 	}
 }
+
+func (m *memAccounts) CheckPIN(_ context.Context, vpa, pin string) (string, error) {
+	if _, ok := m.balance[vpa]; !ok {
+		return "unknown_vpa", nil
+	}
+	if m.pin[vpa] != pin {
+		return "invalid_pin", nil
+	}
+	return "", nil
+}
+
+func (m *memAccounts) Exists(_ context.Context, vpa string) (bool, error) {
+	_, ok := m.balance[vpa]
+	return ok, nil
+}
+
+func TestCollect(t *testing.T) {
+	acc := &memAccounts{
+		balance: map[string]int64{"sandy@sandypay": 1_000},
+		pin:     map[string]string{"sandy@sandypay": "1234"},
+		debits:  map[string]bool{},
+	}
+	bank := New(acc)
+	ctx := context.Background()
+	got, _ := bank.Authorize(ctx, payment.AuthorizationRequest{PaymentID: "pay_c", Method: "upi", Flow: "collect", VPA: "sandy@sandypay", AmountMinor: 400})
+	if got.Status != payment.PaymentPending || got.Reason != "awaiting_customer" || acc.balance["sandy@sandypay"] != 1_000 {
+		t.Fatalf("collect request debited or not pending: %+v bal=%d", got, acc.balance["sandy@sandypay"])
+	}
+	if got, _ := bank.Authorize(ctx, payment.AuthorizationRequest{Method: "upi", Flow: "collect", VPA: "nobody@sandypay"}); got.Reason != "unknown_vpa" {
+		t.Fatalf("unknown VPA: %+v", got)
+	}
+	p := payment.Payment{ID: "pay_c", Method: "upi", Flow: "collect", VPA: "sandy@sandypay", AmountMinor: 400, Status: payment.PaymentPending}
+	if r, _ := bank.RespondCollect(ctx, p, "0000", true); r.Status != payment.PaymentPending || r.Reason != "invalid_pin" {
+		t.Fatalf("wrong PIN must keep request open: %+v", r)
+	}
+	if r, _ := bank.RespondCollect(ctx, p, "1234", true); r.Status != payment.PaymentSucceeded || acc.balance["sandy@sandypay"] != 600 {
+		t.Fatalf("approve: %+v bal=%d", r, acc.balance["sandy@sandypay"])
+	}
+	if r, _ := bank.Resolve(ctx, p); r.Status != payment.PaymentSucceeded {
+		t.Fatalf("resolve after approval must see the debit: %+v", r)
+	}
+	p.ID = "pay_d"
+	if r, _ := bank.RespondCollect(ctx, p, "1234", false); r.Reason != "customer_declined" {
+		t.Fatalf("decline: %+v", r)
+	}
+	if r, _ := bank.Resolve(ctx, p); r.Reason != "collect_expired" {
+		t.Fatalf("unanswered collect: %+v", r)
+	}
+}

@@ -226,3 +226,66 @@ const threeDSHTML = `<!doctype html>
   {{else if eq .Status "succeeded"}}<p class="ok">Authentication complete. Payment successful.</p>
   {{else}}<p class="bad">Payment {{.Status}}{{if .Reason}}: {{.Reason}}{{end}}</p>{{end}}
 </main></body></html>`
+
+type vpaPIN struct {
+	VPA     string `json:"vpa"`
+	PIN     string `json:"pin"`
+	Approve bool   `json:"approve"`
+}
+
+// listCollectRequests is the wallet's inbox; POST keeps the PIN out of URLs and logs.
+func (s *Server) listCollectRequests(w http.ResponseWriter, r *http.Request) {
+	var req vpaPIN
+	if err := decodeJSON(w, r, &req); err != nil {
+		s.fail(w, r, &payment.ValidationError{Fields: map[string]string{"body": "must be valid JSON with known fields"}})
+		return
+	}
+	list, err := s.db.CollectRequests(r.Context(), strings.ToLower(strings.TrimSpace(req.VPA)), req.PIN)
+	if s.bankAuthError(w, err) {
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"requests": list})
+}
+
+func (s *Server) respondCollect(w http.ResponseWriter, r *http.Request) {
+	var req vpaPIN
+	if err := decodeJSON(w, r, &req); err != nil {
+		s.fail(w, r, &payment.ValidationError{Fields: map[string]string{"body": "must be valid JSON with known fields"}})
+		return
+	}
+	p, err := s.service.RespondCollect(r.Context(), r.PathValue("paymentID"), req.VPA, req.PIN, req.Approve)
+	switch {
+	case errors.Is(err, payment.ErrWrongPIN):
+		err = postgres.ErrBadPIN
+	case errors.Is(err, payment.ErrAccountLocked):
+		err = postgres.ErrLocked
+	case errors.Is(err, payment.ErrNotCollectRequest), errors.Is(err, payment.ErrNotFound):
+		s.fail(w, r, payment.ErrNotFound)
+		return
+	}
+	if s.bankAuthError(w, err) {
+		return
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writePayment(w, p)
+}
+
+// bankAuthError writes the response for a PIN failure and reports whether it did.
+func (s *Server) bankAuthError(w http.ResponseWriter, err error) bool {
+	switch {
+	case errors.Is(err, postgres.ErrBadPIN):
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]string{"code": "invalid_credentials", "message": err.Error()}})
+	case errors.Is(err, postgres.ErrLocked):
+		writeJSON(w, http.StatusLocked, map[string]any{"error": map[string]string{"code": "account_locked", "message": err.Error()}})
+	default:
+		return false
+	}
+	return true
+}

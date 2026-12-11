@@ -56,14 +56,41 @@ export async function payCheckout(
 export { formatAmount, parseSessionId } from './session';
 
 export async function getBalance(vpa: string, pin: string): Promise<number> {
-  const response = await fetch(`${API_URL}/v1/bank/accounts/balance`, {
+  return (await getAccount(vpa, pin)).balance_minor;
+}
+
+export type BankTransaction = { reference: string; kind: 'debit' | 'credit'; amount_minor: number; created_at: string };
+export type Account = { vpa: string; holder_name: string; balance_minor: number; transactions?: BankTransaction[] };
+export type CollectRequest = {
+  payment_id: string;
+  merchant: string;
+  amount_minor: number;
+  receipt: string;
+  created_at: string;
+  expires_at: string;
+};
+
+async function bankPost<T>(path: string, body: object): Promise<T> {
+  const response = await fetch(`${API_URL}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ vpa, pin }),
+    body: JSON.stringify(body),
   });
-  const body = await response.json();
-  if (!response.ok) throw new Error(body?.error?.message ?? 'Could not load balance');
-  return body.balance_minor;
+  const data = await response.json();
+  if (!response.ok) throw new Error(data?.error?.message ?? 'Request failed');
+  return data;
+}
+
+export function getAccount(vpa: string, pin: string): Promise<Account> {
+  return bankPost('/v1/bank/accounts/balance', { vpa, pin });
+}
+
+export async function getCollectRequests(vpa: string, pin: string): Promise<CollectRequest[]> {
+  return (await bankPost<{ requests: CollectRequest[] }>('/v1/bank/collect_requests', { vpa, pin })).requests;
+}
+
+export function respondCollect(paymentId: string, vpa: string, pin: string, approve: boolean): Promise<Payment> {
+  return bankPost(`/v1/bank/collect_requests/${paymentId}/respond`, { vpa, pin, approve });
 }
 
 export function newAttemptId(): string {

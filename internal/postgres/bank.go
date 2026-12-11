@@ -159,3 +159,54 @@ func creditRefund(ctx context.Context, tx pgx.Tx, vpa, refundID string, amountMi
 	_, err = tx.Exec(ctx, `INSERT INTO bank_transactions (vpa, reference, kind, amount_minor) VALUES ($1,$2,'credit',$3)`, vpa, refundID, amountMinor)
 	return err
 }
+
+// CheckPIN and Exists implement fakebank.Accounts.
+func (s *Store) CheckPIN(ctx context.Context, vpa, pin string) (string, error) {
+	return s.checkPIN(ctx, vpa, pin)
+}
+
+func (s *Store) Exists(ctx context.Context, vpa string) (bool, error) {
+	var ok bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM bank_accounts WHERE vpa=$1)`, vpa).Scan(&ok)
+	return ok, err
+}
+
+type CollectRequest struct {
+	PaymentID   string    `json:"payment_id"`
+	Merchant    string    `json:"merchant"`
+	AmountMinor int64     `json:"amount_minor"`
+	Currency    string    `json:"currency"`
+	Receipt     string    `json:"receipt"`
+	CreatedAt   time.Time `json:"created_at"`
+	ExpiresAt   time.Time `json:"expires_at"`
+}
+
+// CollectRequests lists open collect requests for a VPA, only to someone who knows its PIN.
+func (s *Store) CollectRequests(ctx context.Context, vpa, pin string) ([]CollectRequest, error) {
+	switch reason, err := s.checkPIN(ctx, vpa, pin); {
+	case err != nil:
+		return nil, err
+	case reason == "account_locked":
+		return nil, ErrLocked
+	case reason != "":
+		return nil, ErrBadPIN
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.id, m.name, p.amount_minor, p.currency, o.receipt, p.created_at, COALESCE(p.next_check_at, p.created_at)
+		FROM payments p JOIN merchants m ON m.id=p.merchant_id JOIN orders o ON o.id=p.order_id
+		WHERE p.vpa=$1 AND p.flow='collect' AND p.status='pending'
+		ORDER BY p.created_at DESC LIMIT 20`, vpa)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []CollectRequest{}
+	for rows.Next() {
+		var c CollectRequest
+		if err := rows.Scan(&c.PaymentID, &c.Merchant, &c.AmountMinor, &c.Currency, &c.Receipt, &c.CreatedAt, &c.ExpiresAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
