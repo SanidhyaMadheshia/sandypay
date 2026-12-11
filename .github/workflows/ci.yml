@@ -50,16 +50,15 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l cmd internal sdk)" || { gofmt -l cmd internal sdk; exit 1; }
       - run: go vet ./...
-      - name: unit tests (race detector)
-        run: go test -race ./...
+      # The job env points tests at the service containers, so the schema must exist before any test runs.
       - name: migrate test database
         run: DATABASE_URL="$SANDYPAY_TEST_DATABASE_URL" go run ./cmd/sandypay migrate
       - name: wait for kafka
         run: |
           for i in $(seq 1 30); do (echo > /dev/tcp/localhost/9092) 2>/dev/null && exit 0; sleep 2; done
           echo "kafka did not start"; exit 1
-      - name: integration tests (Postgres, HTTP, Kafka)
-        run: go test -count=1 ./internal/postgres ./internal/httpapi ./internal/kafka
+      - name: all tests with race detector (unit + Postgres, HTTP, Kafka integration)
+        run: go test -race -count=1 -p 1 ./...
 
   sdk-and-mobile:
     runs-on: ubuntu-latest
