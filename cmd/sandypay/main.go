@@ -183,6 +183,11 @@ func reconcile(ctx context.Context, pool *pgxpool.Pool) error {
 		if n > 0 {
 			slog.Info("reconciled payments", "count", n)
 		}
+		if n, err := store.ExpireOrders(ctx, time.Now().UTC()); err != nil {
+			slog.Error("expire orders", "error", err)
+		} else if n > 0 {
+			slog.Info("expired orders", "count", n)
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

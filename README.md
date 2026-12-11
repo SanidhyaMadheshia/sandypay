@@ -48,6 +48,9 @@ Extra test instruments: cards `tok_success|tok_failure|tok_pending|tok_error`, n
 
 Webhook events now include `payment.requires_action`, `refund.processed` and `settlement.processed`.
 
+- **Order expiry:** the `reconcile` process also expires unpaid orders past `expires_at` (15 minutes) and emits `order.expired`. Use it to release a held seat.
+- **Late-success auto-refund:** if the bank confirms a payment after its order expired, SandyPay captures it (`payment.succeeded`) and immediately refunds it in full (`refund.processed`, reason `order_expired`) in the same transaction. The customer is never charged for an order the merchant gave up.
+
 ## SandyPay wallet app (`mobile/`)
 
 Expo + Expo Router + NativeWind, with shadcn-style components in `mobile/components/ui` (React Native Reusables pattern, copied locally). Screens: home, QR scan, confirm payment with live pending polling, and `sandypay://` deep links.
@@ -132,7 +135,7 @@ Integration tests are intentionally separate so normal `go test ./...` remains f
 2. Start payment with a fresh `Idempotency-Key` per attempt.
 3. Verify the eventual webhook (phase 2) and/or fetch `GET /v1/payments/{id}` before confirming seats.
 4. Treat `pending` as unknown. Do not release or confirm purely from a browser redirect.
-5. Add refund-on-late-success when the refund phase lands.
+5. Release the seat on `order.expired`. If a late `payment.succeeded` arrives afterwards, SandyPay has already refunded it; don't re-confirm the seat.
 
 ## Layout
 

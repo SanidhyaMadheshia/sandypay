@@ -255,6 +255,45 @@ func TestPaymentFlowAgainstPostgres(t *testing.T) {
 		t.Fatalf("late-captured order status=%s want expired", orderStatus)
 	}
 	assertLedger(t, ctx, pool, latePayment.ID)
+	// Late success is refunded in full automatically, so the customer is never charged for a lost order.
+	assertRefundState(t, ctx, pool, latePayment.ID, 900, "refunded")
+	var lateRefundEvents int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE aggregate_id=$1 AND event_type='refund.processed'`, latePayment.ID).Scan(&lateRefundEvents); err != nil {
+		t.Fatal(err)
+	}
+	if lateRefundEvents != 1 {
+		t.Fatalf("auto-refund events=%d want 1", lateRefundEvents)
+	}
+	// Replaying the same finalization must not refund twice.
+	if _, err := store.FinalizePayment(ctx, "m_test", latePayment.ID, payment.AuthorizationResult{Status: payment.PaymentSucceeded, BankReference: "bank_late"}); err != nil {
+		t.Fatal(err)
+	}
+	assertRefundState(t, ctx, pool, latePayment.ID, 900, "refunded")
+
+	// The expiry job expires stale unpaid orders and emits order.expired exactly once.
+	stale, err := svc.CreateOrder(ctx, "m_test", "order-idem-stale", payment.OrderRequest{AmountMinor: 300, Currency: "INR"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE orders SET expires_at=now()-interval '1 second' WHERE id=$1`, stale.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := store.ExpireOrders(ctx, time.Now().UTC()); err != nil || n < 1 {
+		t.Fatalf("expire: n=%d err=%v", n, err)
+	}
+	if n, _ := store.ExpireOrders(ctx, time.Now().UTC()); n != 0 {
+		t.Fatalf("second expire run touched %d orders", n)
+	}
+	var expiredEvents int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE aggregate_id=$1 AND event_type='order.expired'`, stale.ID).Scan(&expiredEvents); err != nil {
+		t.Fatal(err)
+	}
+	if expiredEvents != 1 {
+		t.Fatalf("order.expired events=%d want 1", expiredEvents)
+	}
+	if _, err := svc.Pay(ctx, "m_test", stale.ID, "pay-stale", payReq); !errors.Is(err, payment.ErrOrderExpired) {
+		t.Fatalf("paying an expired order: %v", err)
+	}
 }
 
 func assertLedger(t *testing.T, ctx context.Context, pool *pgxpool.Pool, paymentID string) {

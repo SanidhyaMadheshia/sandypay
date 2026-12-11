@@ -131,38 +131,48 @@ func (s *Store) FinalizePayment(ctx context.Context, merchantID, paymentID strin
 		}
 
 		if p.Status == payment.PaymentSucceeded {
-			if err := s.capture(ctx, tx, p); err != nil {
+			expired, err := s.capture(ctx, tx, p)
+			if err != nil {
 				return err
 			}
+			if err := insertEvent(ctx, tx, "payment.succeeded", p, now); err != nil {
+				return err
+			}
+			if expired {
+				// Late success on an expired order: return the money in the same transaction.
+				_, err := refundTx(ctx, tx, &p, "auto:order_expired", p.AmountMinor, "order_expired", now)
+				return err
+			}
+			return nil
 		}
 		return insertEvent(ctx, tx, "payment."+string(p.Status), p, now)
 	})
 	return p, err
 }
 
-func (s *Store) capture(ctx context.Context, tx pgx.Tx, p payment.Payment) error {
+func (s *Store) capture(ctx context.Context, tx pgx.Tx, p payment.Payment) (expired bool, err error) {
 	var status payment.OrderStatus
 	var expiresAt time.Time
 	if err := tx.QueryRow(ctx, `SELECT status, expires_at FROM orders WHERE id=$1 FOR UPDATE`, p.OrderID).Scan(&status, &expiresAt); err != nil {
-		return err
+		return false, err
 	}
 	if status == payment.OrderPaid {
-		return payment.ErrOrderPaid
+		return false, payment.ErrOrderPaid
 	}
 	now := time.Now().UTC()
 	if status == payment.OrderExpired || !now.Before(expiresAt) {
-		// The bank has the money, but this order must not become fulfillable.
-		// Keep the capture for accounting; a later refund phase compensates it.
+		// The bank has the money but the order can't be fulfilled; FinalizePayment refunds it.
+		expired = true
 		if _, err := tx.Exec(ctx, `UPDATE orders SET status='expired', updated_at=$2 WHERE id=$1`, p.OrderID, now); err != nil {
-			return err
+			return false, err
 		}
 	} else {
 		tag, err := tx.Exec(ctx, `UPDATE orders SET status='paid', updated_at=$2 WHERE id=$1 AND status IN ('created','attempted')`, p.OrderID, now)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if tag.RowsAffected() != 1 {
-			return payment.ErrOrderMismatch
+			return false, payment.ErrOrderMismatch
 		}
 	}
 
@@ -186,19 +196,19 @@ func (s *Store) capture(ctx context.Context, tx pgx.Tx, p payment.Payment) error
 		sum += e.amount
 	}
 	if sum != 0 {
-		return fmt.Errorf("unbalanced capture for %s: sum=%d", p.ID, sum)
+		return false, fmt.Errorf("unbalanced capture for %s: sum=%d", p.ID, sum)
 	}
 
 	txnID := id.New("ltxn_")
 	if _, err := tx.Exec(ctx, `INSERT INTO ledger_transactions (id, payment_id, kind) VALUES ($1,$2,'capture')`, txnID, p.ID); err != nil {
-		return err
+		return false, err
 	}
 	for _, e := range entries {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO ledger_entries (transaction_id, account, amount_minor, currency) VALUES ($1,$2,$3,$4)`,
 			txnID, e.account, e.amount, p.Currency); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return expired, nil
 }

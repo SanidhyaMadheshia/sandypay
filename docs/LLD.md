@@ -28,7 +28,7 @@
 6. Bank timeout/unknown result: `pending`, not `failed`; reconciliation resolves it later.
 7. Repeated/out-of-order finalization: conditional transition affects zero rows; never append a second ledger transaction.
 8. Kafka unavailable: payment remains committed and outbox row remains unpublished; relay retries.
-9. Bank success after `expires_at`: payment and ledger are captured, order becomes `expired`, and fulfillment is forbidden; a refund compensates it later.
+9. Bank success after `expires_at`: payment and ledger are captured, order becomes `expired`, and a full refund (`order_expired`) is written in the same transaction. The reconciler's expiry job emits `order.expired` when the window closes, so merchants release inventory first.
 
 ## Core model
 
