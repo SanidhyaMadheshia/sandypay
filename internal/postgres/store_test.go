@@ -165,6 +165,17 @@ func TestPaymentFlowAgainstPostgres(t *testing.T) {
 	}
 	assertNoLedger(t, ctx, pool, pending.ID)
 
+	// Regression: a pending row with no next_check_at (pre-migration data) must not be orphaned.
+	if _, err := pool.Exec(ctx, `UPDATE payments SET next_check_at=NULL WHERE id=$1`, pending.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ResolvePending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := svc.GetPayment(ctx, "m_test", pending.ID); got.Status == payment.PaymentPending {
+		t.Fatalf("pending payment with NULL next_check_at was never resolved")
+	}
+
 	// Concurrent retries of one attempt produce one bank call/one capture.
 	concurrentOrder, err := svc.CreateOrder(ctx, "m_test", "order-idem-4", payment.OrderRequest{AmountMinor: 1_000, Currency: "INR"})
 	if err != nil {

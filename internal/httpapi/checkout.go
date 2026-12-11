@@ -186,17 +186,24 @@ const checkoutHTML = `<!doctype html>
     attemptId = crypto.randomUUID();
     sessionStorage.setItem(attemptKey, attemptId);
   }
+  const embedded = window.parent !== window;
+  // Only ids and status are sent, so the wildcard origin reveals nothing a session holder can't already see.
+  function notifyParent(payment) {
+    if (embedded) window.parent.postMessage({ type: 'sandypay.payment', payment_id: payment.id, order_id: payment.order_id,
+      status: payment.status, failure_reason: payment.failure_reason || '' }, '*');
+  }
   function show(payment) {
     if (payment.status === 'requires_action') {
       statusEl.textContent = 'Redirecting to your bank for OTP…';
       location.href = '/bank/3ds/' + payment.id + '?return=' + encodeURIComponent('/checkout/' + sessionId);
       return;
     }
+    notifyParent(payment);
     statusEl.className = payment.status === 'succeeded' ? 'success' : payment.status === 'failed' ? 'failed' : '';
     if (payment.status === 'succeeded') {
       statusEl.textContent = 'Payment successful.';
       const ret = document.body.dataset.return;
-      if (ret) {
+      if (ret && !embedded) {
         statusEl.textContent = 'Payment successful. Redirecting…';
         const u = new URL(ret);
         u.searchParams.set('payment_id', payment.id);

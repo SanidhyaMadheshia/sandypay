@@ -230,7 +230,7 @@ func (s *Store) RecordOTPFailure(ctx context.Context, paymentID string) (int, er
 func (s *Store) PaymentsNeedingResolution(ctx context.Context, limit int) ([]payment.Payment, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+paymentColumns+` FROM payments
-		WHERE (status='pending' AND next_check_at IS NOT NULL AND next_check_at <= now())
+		WHERE (status='pending' AND COALESCE(next_check_at, updated_at) <= now())
 		   OR (status='processing' AND updated_at < now() - interval '30 seconds')
 		   OR (status='requires_action' AND updated_at < now() - interval '5 minutes')
 		ORDER BY updated_at LIMIT $1`, limit)

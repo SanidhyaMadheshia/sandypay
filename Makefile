@@ -35,6 +35,7 @@ test:
 test-integration: test-db
 	DATABASE_URL='$(TEST_DATABASE_URL)' go run ./cmd/sandypay migrate
 	SANDYPAY_TEST_DATABASE_URL='$(TEST_DATABASE_URL)' go test ./internal/postgres -count=1
+	SANDYPAY_TEST_DATABASE_URL='$(TEST_DATABASE_URL)' go test ./internal/httpapi -count=1
 	SANDYPAY_TEST_DATABASE_URL='$(TEST_DATABASE_URL)' SANDYPAY_TEST_KAFKA_BROKERS='$(KAFKA_BROKERS)' go test ./internal/kafka -count=1
 
 test-db:

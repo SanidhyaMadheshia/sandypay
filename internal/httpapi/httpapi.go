@@ -27,7 +27,8 @@ type Server struct {
 	logger       *slog.Logger
 }
 
-func New(service *payment.Service, checkoutService *checkout.Service, db *postgres.Store, logger *slog.Logger) http.Handler {
+// New builds the public API. metrics may be nil (tests).
+func New(service *payment.Service, checkoutService *checkout.Service, db *postgres.Store, logger *slog.Logger, metrics *Metrics) http.Handler {
 	s := &Server{service: service, checkout: checkoutService, webhookStore: db, db: db, authenticate: db.MerchantForAPIKey, logger: logger}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -48,6 +49,7 @@ func New(service *payment.Service, checkoutService *checkout.Service, db *postgr
 	mux.Handle("GET /v1/settlements", s.auth(http.HandlerFunc(s.listSettlements)))
 	mux.Handle("GET /v1/reports/summary", s.auth(http.HandlerFunc(s.report)))
 	mux.HandleFunc("GET /dashboard", s.dashboard)
+	mux.HandleFunc("GET /checkout.js", s.checkoutScript)
 	mux.HandleFunc("GET /checkout/{sessionID}", s.checkoutPage)
 	mux.HandleFunc("GET /checkout/{sessionID}/qr.png", s.checkoutQR)
 	mux.HandleFunc("GET /v1/checkout/{sessionID}", s.getCheckoutSession)
@@ -59,7 +61,11 @@ func New(service *payment.Service, checkoutService *checkout.Service, db *postgr
 	mux.HandleFunc("POST /v1/bank/collect_requests/{paymentID}/respond", s.respondCollect)
 	mux.HandleFunc("GET /bank/3ds/{paymentID}", s.threeDSPage)
 	mux.HandleFunc("POST /bank/3ds/{paymentID}", s.threeDSSubmit)
-	return s.requestID(s.recover(mux))
+	var h http.Handler = mux
+	if metrics != nil {
+		h = metrics.Wrap(mux)
+	}
+	return s.requestID(s.recover(h))
 }
 
 type contextKey string

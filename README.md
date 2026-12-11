@@ -63,6 +63,14 @@ Webhook events now include `payment.requires_action`, `refund.processed` and `se
 - **UPI collect:** the merchant sends `POST /v1/orders/{id}/payments {"method":"upi","flow":"collect","vpa":"sandy@sandypay"}` and gets `202 pending / awaiting_customer`. Nothing is debited yet. The customer sees the request in the wallet (`POST /v1/bank/collect_requests {vpa, pin}`) and approves or declines it with their PIN (`POST /v1/bank/collect_requests/{payment_id}/respond {vpa, pin, approve}`). A wrong PIN keeps the request open. Unanswered requests expire after 5 minutes (`collect_expired`). Collect needs a real sandbox bank account, not a test VPA.
 - **Wallet app:** sign in with VPA + PIN to see the balance, a payment-request inbox with Approve/Decline, and recent activity. It checks for new requests every 4 seconds and shows an in-app banner when one arrives. True push notifications need `expo-notifications` and a development build (Expo Go on Android can't receive pushes).
 
+## Phase 6 (built)
+
+- **`checkout.js`:** a drop-in modal, like Razorpay's, served at `/checkout.js`. Your server creates a checkout session, and the page calls `SandyPay.open({ checkoutUrl, onSuccess, onFailure, onClose })`. `onSuccess` is only a UX hint; verify with `GET /v1/payments/{id}` before fulfilling. Try it with `python3 scripts/demo_merchant.py`, then open http://127.0.0.1:3000.
+- **Browser E2E test:** `scripts/e2e_checkout.mjs` drives Chrome through the demo merchant: opens the modal, pays with a 3DS card, enters a wrong OTP and then the right one, and checks the server confirms the seat. It needs `playwright-core`; see the comment at the top of the file.
+- **Metrics:** Prometheus text on a loopback-only admin port, `http://127.0.0.1:9100/metrics` (`ADMIN_ADDR` to change). Covers request counts and latency per route, outbox backlog and lag, in-flight payments and the oldest one's age, pending refunds, failed webhooks, and `sandypay_ledger_imbalance_minor`, which must always be 0. Alert on the age and imbalance gauges.
+- **CI:** `.github/workflows/ci.yml` runs gofmt, vet, unit tests with the race detector, and integration tests against real Postgres and Kafka. It also runs the Node SDK tests, the mobile type check, and the helper self-check.
+- **HTTP contract tests:** `internal/httpapi/httpapi_test.go` covers auth, validation, idempotency conflicts, merchant isolation, raw-card refusal, open-redirect protection, and security headers.
+
 ## SandyPay wallet app (`mobile/`)
 
 Expo + Expo Router + NativeWind, with shadcn-style components in `mobile/components/ui` (React Native Reusables pattern, copied locally). Screens: home, QR scan, confirm payment with live pending polling, and `sandypay://` deep links.

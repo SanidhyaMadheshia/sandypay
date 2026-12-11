@@ -21,6 +21,9 @@ var (
 	//go:embed dashboard.html
 	dashboardHTML []byte
 
+	//go:embed checkout.js
+	checkoutJS []byte
+
 	threeDSTemplate = template.Must(template.New("3ds").Parse(threeDSHTML))
 )
 
@@ -61,7 +64,14 @@ func limitParam(r *http.Request) int {
 
 func (s *Server) dashboard(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	noFraming(w)
 	_, _ = w.Write(dashboardHTML)
+}
+
+func (s *Server) checkoutScript(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	_, _ = w.Write(checkoutJS)
 }
 
 // createBankAccount is open in the sandbox so wallet users can make test accounts.
@@ -288,4 +298,10 @@ func (s *Server) bankAuthError(w http.ResponseWriter, err error) bool {
 		return false
 	}
 	return true
+}
+
+// noFraming blocks clickjacking on pages that never belong inside another site.
+func noFraming(w http.ResponseWriter) {
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 }

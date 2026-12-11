@@ -129,7 +129,16 @@ func serve(ctx context.Context, pool *pgxpool.Pool) error {
 	store := postgres.New(pool)
 	service := payment.NewService(store, fakebank.New(store))
 	checkoutService := checkout.NewService(store, service)
-	handler := httpapi.New(service, checkoutService, store, slog.Default())
+	metrics := httpapi.NewMetrics(store.Gauges)
+	handler := httpapi.New(service, checkoutService, store, slog.Default(), metrics)
+	// Metrics live on a separate loopback-only port so they are never exposed with the public API.
+	admin := &http.Server{Addr: env("ADMIN_ADDR", "127.0.0.1:9100"), Handler: metrics, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		if err := admin.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("admin server", "error", err)
+		}
+	}()
+	defer admin.Close()
 	srv := &http.Server{
 		Addr:              env("HTTP_ADDR", "127.0.0.1:8080"),
 		Handler:           handler,

@@ -1,0 +1,86 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: sandypay
+          POSTGRES_PASSWORD: sandypay_ci_only
+          POSTGRES_DB: sandypay_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U sandypay -d sandypay_test"
+          --health-interval 2s --health-timeout 2s --health-retries 30
+      kafka:
+        image: apache/kafka:3.9.0
+        ports: ["9092:9092"]
+        env:
+          KAFKA_NODE_ID: 1
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+          KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    env:
+      SANDYPAY_TEST_DATABASE_URL: postgres://sandypay:sandypay_ci_only@localhost:5432/sandypay_test?sslmode=disable
+      SANDYPAY_TEST_KAFKA_BROKERS: localhost:9092
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l cmd internal sdk)" || { gofmt -l cmd internal sdk; exit 1; }
+      - run: go vet ./...
+      - name: unit tests (race detector)
+        run: go test -race ./...
+      - name: migrate test database
+        run: DATABASE_URL="$SANDYPAY_TEST_DATABASE_URL" go run ./cmd/sandypay migrate
+      - name: wait for kafka
+        run: |
+          for i in $(seq 1 30); do (echo > /dev/tcp/localhost/9092) 2>/dev/null && exit 0; sleep 2; done
+          echo "kafka did not start"; exit 1
+      - name: integration tests (Postgres, HTTP, Kafka)
+        run: go test -count=1 ./internal/postgres ./internal/httpapi ./internal/kafka
+
+  sdk-and-mobile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Node SDK tests
+        run: node --test sdk/js/sandypay.test.mjs
+      - name: checkout.js syntax
+        run: node --check internal/httpapi/checkout.js
+      - name: install mobile deps
+        working-directory: mobile
+        run: npm ci
+      - name: mobile type check
+        working-directory: mobile
+        run: npx tsc --noEmit
+      - name: mobile helper self-check
+        working-directory: mobile
+        run: node --experimental-strip-types lib/session.check.ts
